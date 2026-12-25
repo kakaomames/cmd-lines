@@ -858,6 +858,142 @@ def get_base_proxy_urlhhhh():
         base_url = base_url[:-1]
     return base_url
 
+
+
+@app.route("/pc-health", methods=["GET"])
+def front_health():
+    base_proxy_url = get_base_proxy_url().rstrip("/")
+    print(f"[LOG] FRONT: GET /pc-health -> {base_proxy_url}/health", flush=True)
+    try:
+        r = requests.get(f"{base_proxy_url}/health", timeout=8)
+        r.raise_for_status()
+        return jsonify({"front": "ok", "backend_url": base_proxy_url, "backend": r.json()}), 200
+    except Exception as e:
+        print(f"[LOG] FRONT: /pc-health 失敗 -> {e}", flush=True)
+        return jsonify({"front": "ok", "backend_url": base_proxy_url, "backend_error": str(e)}), 502
+
+@app.route("/files/upload", methods=["GET", "POST"])
+def front_files_upload():
+    if request.method == "GET":
+        print("[LOG] FRONT: GET /files/upload -> アップロードHTMLを展開", flush=True)
+        html = """<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>ファイル送信 | Gemini programming隊</title>
+</head>
+<body>
+  <h1>📦 ファイル送信 (/files/upload)</h1>
+  <form id="upForm">
+    <input id="fileInput" type="file" name="file" required>
+    <button type="submit">送信</button>
+  </form>
+  <pre id="logBox">[LOG] READY: ファイルを選択して送信してね。</pre>
+  <script>
+    const form = document.getElementById("upForm");
+    const input = document.getElementById("fileInput");
+    const logBox = document.getElementById("logBox");
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!input.files.length) return;
+      const fd = new FormData();
+      fd.append("file", input.files[0]);
+      logBox.textContent = "[LOG] ACTION: 送信中...";
+      try {
+        const res = await fetch("/files/upload", { method: "POST", body: fd });
+        const text = await res.text();
+        logBox.textContent = `[LOG] RESULT (${res.status}): ${text}`;
+      } catch (err) {
+        logBox.textContent = `[LOG] ERROR: ${err}`;
+      }
+    });
+  </script>
+</body>
+</html>"""
+        return Response(html, status=200, mimetype="text/html; charset=utf-8")
+
+    if "file" not in request.files:
+        return jsonify({"error": "file is required"}), 400
+    up = request.files["file"]
+    base_proxy_url = get_base_proxy_url().rstrip("/")
+    print(f"[LOG] FRONT: POST /files/upload -> {base_proxy_url}/up file={up.filename}", flush=True)
+    try:
+        files = {"file": (up.filename, up.stream.read(), up.mimetype or "application/octet-stream")}
+        r = requests.post(f"{base_proxy_url}/up", files=files, timeout=60)
+        r.raise_for_status()
+        return jsonify(r.json()), r.status_code
+    except Exception as e:
+        print(f"[LOG] FRONT: /files/upload 失敗 -> {e}", flush=True)
+        return jsonify({"error": "upload relay failed", "details": str(e)}), 502
+
+
+@app.route("/files/download", methods=["GET"])
+def front_files_download():
+    raw_path = request.args.get("path", "").strip()
+    if not raw_path:
+        return jsonify({"error": "path is required"}), 400
+    base_proxy_url = get_base_proxy_url().rstrip("/")
+    print(f"[LOG] FRONT: GET /files/download -> {base_proxy_url}/dl path={raw_path}", flush=True)
+    try:
+        r = requests.get(f"{base_proxy_url}/dl", params={"path": raw_path}, stream=True, timeout=60)
+        r.raise_for_status()
+        headers = {}
+        if "Content-Disposition" in r.headers:
+            headers["Content-Disposition"] = r.headers["Content-Disposition"]
+        return Response(
+            r.iter_content(chunk_size=65536),
+            status=r.status_code,
+            mimetype=r.headers.get("Content-Type", "application/octet-stream"),
+            headers=headers,
+        )
+    except Exception as e:
+        print(f"[LOG] FRONT: /files/download 失敗 -> {e}", flush=True)
+        return jsonify({"error": "download relay failed", "details": str(e)}), 502
+
+
+@app.route("/wasm/build", methods=["GET", "POST"])
+def front_wasm_build():
+    op = request.values.get("op", "").strip()
+    base_proxy_url = get_base_proxy_url().rstrip("/")
+    params = {"op": op} if op else {}
+    print(f"[LOG] FRONT: /wasm/build -> {base_proxy_url}/emcc op={op or '(help)'}", flush=True)
+    try:
+        r = requests.get(f"{base_proxy_url}/emcc", params=params, timeout=180)
+        r.raise_for_status()
+        return jsonify(r.json()), r.status_code
+    except Exception as e:
+        print(f"[LOG] FRONT: /wasm/build 失敗 -> {e}", flush=True)
+        return jsonify({"error": "wasm build relay failed", "details": str(e)}), 502
+
+
+@app.route("/AssetStudio", methods=["GET", "POST"])
+def front_assets_extract():
+    op = request.values.get("op", "").strip()
+    base_proxy_url = get_base_proxy_url().rstrip("/")
+    params = {"op": op} if op else {}
+    print(f"[LOG] FRONT: /assets/extract -> {base_proxy_url}/ASC op={op or '(help)'}", flush=True)
+    try:
+        r = requests.get(f"{base_proxy_url}/ASC", params=params, timeout=180)
+        r.raise_for_status()
+        return jsonify(r.json()), r.status_code
+    except Exception as e:
+        print(f"[LOG] FRONT: /assets/extract 失敗 -> {e}", flush=True)
+        return jsonify({"error": "asset extract relay failed", "details": str(e)}), 502
+
+
+@app.route("/ai/ask", methods=["POST"])
+def front_ai_ask():
+    body = request.get_json(silent=True) or {}
+    base_proxy_url = get_base_proxy_url().rstrip("/")
+    print(f"[LOG] FRONT: POST /ai/ask -> {base_proxy_url}/ask", flush=True)
+    try:
+        r = requests.post(f"{base_proxy_url}/ask", json=body, timeout=180)
+        r.raise_for_status()
+        return jsonify(r.json()), r.status_code
+    except Exception as e:
+        print(f"[LOG] FRONT: /ai/ask 失敗 -> {e}", flush=True)
+        return jsonify({"error": "ai ask relay failed", "details": str(e)}), 502
+
 # ========================================================
 # 🗺️ 画面表示 & 命令発射ルート: /yt-dlps
 # ========================================================
