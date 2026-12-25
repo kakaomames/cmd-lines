@@ -1255,12 +1255,16 @@ def front_files_download():
 
 
 import time
-from flask import Blueprint, jsonify, request
+from flask import jsonify, request
 import requests
 
 
-PROXY_TIMEOUT_SEC = 15
+# wasm_proxy_bp = Blueprint("wasm_proxy", __name__)
 
+PROXY_TIMEOUT_SEC = 15
+_LAST_BACKEND_BASE = None
+
+# wasm_proxy_bp = app
 
 def log_proxy(tag: str, msg: str) -> None:
     ts = time.strftime("%Y-%m-%d %H:%M:%S")
