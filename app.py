@@ -880,33 +880,336 @@ def front_files_upload():
 <html lang="ja">
 <head>
   <meta charset="utf-8">
-  <title>ファイル送信 | Gemini programming隊</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="description" content="Gemini programming隊 Commander Frontend: ファイル送信と非同期WASMビルド＆ZIP回収">
+  <meta name="keywords" content="Flask,WebAssembly,emcc,AssetStudioModCLI,ZIP,Commander Frontend">
+  <meta name="author" content="カカオマメ">
+  <meta name="robots" content="noindex,nofollow">
+  <meta property="og:title" content="Commander Upload & WASM Builder">
+  <meta property="og:description" content="アップロードから非同期emccビルド、ポーリング、ZIP回収まで一括操作">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://kakaomames.github.io/rei/logo.png">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="https://kakaomames.github.io/rei/logo.png">
+  <link rel="icon" href="https://kakaomames.github.io/rei/logo.png">
+  <title>📦 ファイル送信 &amp; 非同期WASMビルド</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1020;
+      --panel: #131b31;
+      --border: #283556;
+      --text: #e2e8f0;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .wrap {
+      max-width: 920px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .head img {
+      width: 40px;
+      height: 40px;
+      border-radius: 8px;
+      object-fit: cover;
+      border: 1px solid var(--border);
+    }
+    h1 {
+      font-size: 1.15rem;
+      margin: 0;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    input[type="text"], input[type="file"] {
+      background: #0b1020;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-family: inherit;
+    }
+    input[type="text"].wide {
+      flex: 1 1 360px;
+    }
+    button {
+      background: var(--accent);
+      color: #06101d;
+      border: 0;
+      border-radius: 6px;
+      padding: 8px 14px;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      background: #1e293b;
+      border: 1px solid var(--border);
+    }
+    .badge.running { color: var(--warn); border-color: var(--warn); }
+    .badge.done { color: var(--ok); border-color: var(--ok); }
+    .badge.failed { color: var(--err); border-color: var(--err); }
+    #dlArea a {
+      display: inline-block;
+      margin-top: 10px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: var(--ok);
+      color: #052e16;
+      font-weight: 700;
+      text-decoration: none;
+    }
+    pre {
+      background: #060913;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      max-height: 360px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+      margin: 0;
+      font-size: 0.85rem;
+    }
+  </style>
 </head>
 <body>
-  <h1>📦 ファイル送信 (/files/upload)</h1>
-  <form id="upForm">
-    <input id="fileInput" type="file" name="file" required>
-    <button type="submit">送信</button>
-  </form>
-  <pre id="logBox">[LOG] READY: ファイルを選択して送信してね。</pre>
+  <div class="wrap">
+    <div class="card head">
+      <img src="https://kakaomames.github.io/rei/logo.png" alt="Gemini programming隊 logo">
+      <div>
+        <h1>🚀 Commander Upload &amp; 非同期 WASM Builder</h1>
+        <div style="font-size:0.82rem;opacity:0.8;">POST /files/upload → /wasm/build/start → /wasm/build/status/&lt;job_id&gt; → /files/download</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <strong>📦 1. ファイル送信 (/files/upload)</strong>
+      <div class="row">
+        <input id="fileInput" type="file" multiple>
+        <button id="uploadBtn" type="button">送信 📤</button>
+      </div>
+      <div class="row">
+        <label for="hashInput">最新ハッシュ:</label>
+        <input id="hashInput" class="wide" type="text" placeholder="アップロード後に自動入力（手入力も可）">
+      </div>
+    </div>
+
+    <div class="card">
+      <strong>⚙️ 2. 非同期 emcc ビルド (/wasm/build/start)</strong>
+      <div class="row">
+        <input id="opInput" class="wide" type="text" value="-O3 -lm -sALLOW_MEMORY_GROWTH=1 -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,UTF8ToString -o probe_engine.html">
+        <button id="buildBtn" type="button">ビルド開始 🔥</button>
+        <button id="stopBtn" type="button" disabled>ポーリング停止 🛑</button>
+      </div>
+      <div class="row" style="align-items:center;">
+        <span>ジョブID: <code id="jobIdText">-</code></span>
+        <span id="statusBadge" class="badge">idle</span>
+        <span>経過: <code id="elapsedText">0s</code></span>
+      </div>
+      <div id="filesText" style="margin-top:8px;font-size:0.85rem;opacity:0.9;"></div>
+      <div id="dlArea"></div>
+    </div>
+
+    <div class="card">
+      <strong>📜 ログ ([LOG])</strong>
+      <pre id="logBox"></pre>
+    </div>
+  </div>
+
   <script>
-    const form = document.getElementById("upForm");
-    const input = document.getElementById("fileInput");
+    const fileInput = document.getElementById("fileInput");
+    const uploadBtn = document.getElementById("uploadBtn");
+    const hashInput = document.getElementById("hashInput");
+    const opInput = document.getElementById("opInput");
+    const buildBtn = document.getElementById("buildBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const jobIdText = document.getElementById("jobIdText");
+    const statusBadge = document.getElementById("statusBadge");
+    const elapsedText = document.getElementById("elapsedText");
+    const filesText = document.getElementById("filesText");
+    const dlArea = document.getElementById("dlArea");
     const logBox = document.getElementById("logBox");
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (!input.files.length) return;
+
+    let pollTimer = null;
+    let pollStartedAt = 0;
+
+    function pushLog(msg) {
+      const ts = new Date().toISOString();
+      logBox.textContent += `[${ts}] ${msg}\n`;
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    function setBadge(status) {
+      statusBadge.className = "badge";
+      if (status === "queued" || status === "running") {
+        statusBadge.classList.add("running");
+      } else if (status === "done") {
+        statusBadge.classList.add("done");
+      } else if (status === "failed") {
+        statusBadge.classList.add("failed");
+      }
+      statusBadge.textContent = status;
+    }
+
+    function stopPolling() {
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      stopBtn.disabled = true;
+      buildBtn.disabled = false;
+      pushLog("[LOG] POLL: stopped");
+    }
+
+    function renderDownloadLink(data) {
+      dlArea.innerHTML = "";
+      const zipPath = data.zip_path || (data.result ? `D:/user/file/dl/${data.result}` : "");
+      if (!zipPath) return;
+      const url = `/files/download?path=${encodeURIComponent(zipPath)}`;
+      const a = document.createElement("a");
+      a.href = url;
+      a.textContent = `📥 ZIPをダウンロード (${data.result || zipPath})`;
+      a.setAttribute("download", "");
+      dlArea.appendChild(a);
+      if (Array.isArray(data.files) && data.files.length > 0) {
+        filesText.textContent = `同梱ファイル: ${data.files.join(", ")}`;
+      }
+      pushLog(`[LOG] DL_READY: ${url}`);
+    }
+
+    async function pollStatus(jobId) {
+      const sec = Math.floor((Date.now() - pollStartedAt) / 1000);
+      elapsedText.textContent = `${sec}s`;
+
+      try {
+        const res = await fetch(`/wasm/build/status/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+        const data = await res.json();
+        const st = data.status || `http_${res.status}`;
+        setBadge(st);
+        pushLog(`[LOG] POLL (${res.status}): job=${jobId} status=${st}`);
+
+        if (st === "done") {
+          stopPolling();
+          renderDownloadLink(data);
+        } else if (st === "failed") {
+          stopPolling();
+          pushLog(`[LOG] ERROR: ${JSON.stringify(data)}`);
+        }
+      } catch (err) {
+        pushLog(`[LOG] POLL_ERR: ${err.message}`);
+      }
+    }
+
+    uploadBtn.addEventListener("click", async () => {
+      const files = fileInput.files;
+      if (!files || files.length === 0) {
+        pushLog("[LOG] WARN: ファイルが選択されていないぞ！");
+        return;
+      }
       const fd = new FormData();
-      fd.append("file", input.files[0]);
-      logBox.textContent = "[LOG] ACTION: 送信中...";
+      for (const f of files) {
+        fd.append("file", f, f.name);
+      }
+
+      uploadBtn.disabled = true;
+      pushLog(`[LOG] UPLOAD: sending ${files.length} file(s)...`);
       try {
         const res = await fetch("/files/upload", { method: "POST", body: fd });
         const text = await res.text();
-        logBox.textContent = `[LOG] RESULT (${res.status}): ${text}`;
+        pushLog(`[LOG] RESULT (${res.status}): ${text}`);
+        const json = JSON.parse(text);
+        const hashes = Object.values(json);
+        if (hashes.length > 0) {
+          hashInput.value = hashes[hashes.length - 1];
+          pushLog(`[LOG] HASH_SET: ${hashInput.value}`);
+        }
       } catch (err) {
-        logBox.textContent = `[LOG] ERROR: ${err}`;
+        pushLog(`[LOG] UPLOAD_ERR: ${err.message}`);
+      } finally {
+        uploadBtn.disabled = false;
       }
     });
+
+    buildBtn.addEventListener("click", async () => {
+      const digest = hashInput.value.trim();
+      const extraOp = opInput.value.trim();
+      if (!digest) {
+        pushLog("[LOG] WARN: ハッシュが空だぞ！");
+        return;
+      }
+
+      const fullOp = `${digest} ${extraOp}`.trim();
+      dlArea.innerHTML = "";
+      filesText.textContent = "";
+      buildBtn.disabled = true;
+      stopBtn.disabled = false;
+      setBadge("submitting");
+      pollStartedAt = Date.now();
+      elapsedText.textContent = "0s";
+
+      pushLog(`[LOG] BUILD_START: op=${fullOp}`);
+      try {
+        const res = await fetch("/wasm/build/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ op: fullOp }),
+        });
+        const data = await res.json();
+        pushLog(`[LOG] START_RES (${res.status}): ${JSON.stringify(data)}`);
+
+        if (!data.job_id) {
+          stopPolling();
+          setBadge("failed");
+          return;
+        }
+        jobIdText.textContent = data.job_id;
+        setBadge(data.status || "queued");
+
+        await pollStatus(data.job_id);
+        pollTimer = setInterval(() => pollStatus(data.job_id), 2500);
+      } catch (err) {
+        pushLog(`[LOG] START_ERR: ${err.message}`);
+        stopPolling();
+        setBadge("failed");
+      }
+    });
+
+    stopBtn.addEventListener("click", stopPolling);
   </script>
 </body>
 </html>"""
