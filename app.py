@@ -955,7 +955,6 @@ import time
 from flask import Blueprint, jsonify, request
 import requests
 
-wasm_proxy_bp = Blueprint("wasm_proxy", __name__)
 
 PROXY_TIMEOUT_SEC = 15
 
@@ -970,7 +969,7 @@ def _backend_url(path: str) -> str:
     return f"{base}/{path.lstrip('/')}"
 
 
-@wasm_proxy_bp.route("/wasm/build/start", methods=["GET", "POST"])
+@app.route("/wasm/build/start", methods=["GET", "POST"])
 def proxy_wasm_build_start():
     option = (request.args.get("op") or (request.get_json(silent=True) or {}).get("op") or "").strip()
     if not option:
@@ -1000,7 +999,7 @@ def proxy_wasm_build_start():
         return jsonify({"error": "backend request failed", "details": str(e)}), 502
 
 
-@wasm_proxy_bp.route("/wasm/build/status/<job_id>", methods=["GET"])
+@app.route("/wasm/build/status/<job_id>", methods=["GET"])
 def proxy_wasm_build_status(job_id: str):
     if not job_id or not job_id.replace("-", "").isalnum():
         log_proxy("WASM_STATUS", f"status=400 invalid_job_id={job_id}")
