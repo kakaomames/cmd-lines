@@ -767,7 +767,7 @@ JST = timezone(timedelta(hours=9))
 timestamp = datetime.now(JST).strftime('%Y%m%d%H%M%S')
 
 # ベースURLはシンプルに
-RAW_URL_CONFIGS = "https://api.github.com/repos/kakaomames/yt-dlp-s25/contents/urls.json"
+# RAW_URL_CONFIGS = "https://api.github.com/repos/kakaomames/yt-dlp-s25/contents/urls.json"
 
 
 import json
@@ -951,19 +951,81 @@ def front_files_download():
         return jsonify({"error": "download relay failed", "details": str(e)}), 502
 
 
-@app.route("/wasm/build", methods=["GET", "POST"])
-def front_wasm_build():
-    op = request.values.get("op", "").strip()
-    base_proxy_url = get_base_proxy_url().rstrip("/")
-    params = {"op": op} if op else {}
-    print(f"[LOG] FRONT: /wasm/build -> {base_proxy_url}/emcc op={op or '(help)'}", flush=True)
+import time
+from flask import Blueprint, jsonify, request
+import requests
+
+wasm_proxy_bp = Blueprint("wasm_proxy", __name__)
+
+PROXY_TIMEOUT_SEC = 15
+
+
+def log_proxy(tag: str, msg: str) -> None:
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    print(f"[{ts}] [LOG] {tag}: {msg}", flush=True)
+
+
+def _backend_url(path: str) -> str:
+    base = get_backend_base_url().rstrip("/")
+    return f"{base}/{path.lstrip('/')}"
+
+
+@wasm_proxy_bp.route("/wasm/build/start", methods=["GET", "POST"])
+def proxy_wasm_build_start():
+    option = (request.args.get("op") or (request.get_json(silent=True) or {}).get("op") or "").strip()
+    if not option:
+        log_proxy("WASM_START", "status=400 reason=missing_op")
+        return jsonify({"error": "op is required"}), 400
+
+    target = _backend_url("/emcc/start")
+    log_proxy("WASM_START", f"target={target} op={option}")
+
     try:
-        r = requests.get(f"{base_proxy_url}/emcc", params=params, timeout=180)
-        r.raise_for_status()
-        return jsonify(r.json()), r.status_code
-    except Exception as e:
-        print(f"[LOG] FRONT: /wasm/build 失敗 -> {e}", flush=True)
-        return jsonify({"error": "wasm build relay failed", "details": str(e)}), 502
+        resp = requests.post(
+            target,
+            json={"op": option},
+            timeout=PROXY_TIMEOUT_SEC,
+        )
+        log_proxy("WASM_START", f"status={resp.status_code} job_payload={resp.text[:300]}")
+        try:
+            payload = resp.json()
+        except ValueError:
+            payload = {"raw": resp.text}
+        return jsonify(payload), resp.status_code
+    except requests.Timeout:
+        log_proxy("WASM_START", "status=504 reason=backend_timeout")
+        return jsonify({"error": "backend start timeout"}), 504
+    except requests.RequestException as e:
+        log_proxy("WASM_START", f"status=502 reason={e}")
+        return jsonify({"error": "backend request failed", "details": str(e)}), 502
+
+
+@wasm_proxy_bp.route("/wasm/build/status/<job_id>", methods=["GET"])
+def proxy_wasm_build_status(job_id: str):
+    if not job_id or not job_id.replace("-", "").isalnum():
+        log_proxy("WASM_STATUS", f"status=400 invalid_job_id={job_id}")
+        return jsonify({"error": "invalid job_id"}), 400
+
+    target = _backend_url(f"/emcc/status/{job_id}")
+    log_proxy("WASM_STATUS", f"target={target}")
+
+    try:
+        resp = requests.get(
+            target,
+            timeout=PROXY_TIMEOUT_SEC,
+        )
+        log_proxy("WASM_STATUS", f"status={resp.status_code} job_id={job_id}")
+        try:
+            payload = resp.json()
+        except ValueError:
+            payload = {"raw": resp.text}
+        return jsonify(payload), resp.status_code
+    except requests.Timeout:
+        log_proxy("WASM_STATUS", f"status=504 reason=backend_timeout job_id={job_id}")
+        return jsonify({"error": "backend status timeout", "job_id": job_id}), 504
+    except requests.RequestException as e:
+        log_proxy("WASM_STATUS", f"status=502 reason={e} job_id={job_id}")
+        return jsonify({"error": "backend request failed", "details": str(e)}), 502
 
 
 @app.route("/AssetStudio", methods=["GET", "POST"])
